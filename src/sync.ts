@@ -1,6 +1,7 @@
 import { positionAt, type Snapshot, type Playback } from "../shared/protocol.js";
 import type { PlayerAdapter } from "./player-adapter.js";
 import { RelayClient, ApiError, abortableDelay, opId } from "./transport.js";
+import { sameTrack } from "../shared/track.js";
 
 export class Synchronizer {
   private current: Snapshot | null = null;
@@ -15,6 +16,8 @@ export class Synchronizer {
   private pendingWake = false;
   private waiter: (() => void) | null = null;
   private handledSkip = 0;
+  private remoteEdit = 0;
+  private appliedRemoteEdit = 0;
   driftMs = 0;
   constructor(
     private relay: RelayClient,
@@ -33,14 +36,22 @@ export class Synchronizer {
   accept(s: Snapshot) {
     if (this.current && (s.roomId !== this.current.roomId || s.revision < this.current.revision))
       return;
+    const previous = this.current;
+    const explicitChange = previous && s.sequence !== previous.sequence && (
+      s.playback.playing !== previous.playback.playing ||
+      Math.abs(positionAt(previous.playback, s.playback.at) - s.playback.positionMs) > 250
+    );
     if (
       !this.current ||
       s.epoch !== this.current.epoch ||
-      s.playback.track?.trackId !== this.current.playback.track?.trackId
+      !sameTrack(s.playback.track, this.current.playback.track)
     ) {
       this.generation++;
       this.retryAt = 0;
     }
+    // A leader's seek/pause/resume is an authoritative edit, not local clock
+    // drift. Do not delay it behind a previous automatic correction.
+    if (explicitChange) { this.remoteEdit++; this.lastSeek = -Infinity; }
     this.current = s;
     this.wake();
   }
@@ -110,25 +121,25 @@ export class Synchronizer {
         throw new DOMException("Состояние изменилось", "AbortError");
     };
     if ((!host || !this.adopted) && !(host && this.seeded && s.epoch === 1 && s.sequence === 0)) {
-      if (Date.now() < this.retryAt) return;
+      if (performance.now() < this.retryAt) return;
       try {
         let local = await this.player.read();
         valid();
         const target = s.playback.track;
-        const changed = !!target && local.track?.trackId !== target.trackId;
+        const changed = !!target && !sameTrack(local.track, target);
         if (changed && target) {
           this.options.status("Загружаем трек…");
           await this.player.load(target);
           valid();
-          const deadline = Date.now() + (this.options.loadTimeoutMs ?? 12_000);
+          const deadline = performance.now() + (this.options.loadTimeoutMs ?? 12_000);
           do {
             valid();
             local = await this.player.read();
             valid();
-            if (local.track?.trackId === target.trackId && local.ready) break;
+            if (sameTrack(local.track, target) && local.ready) break;
             await abortableDelay(50, signal);
-          } while (Date.now() < deadline);
-          if (local.track?.trackId !== target.trackId || !local.ready)
+          } while (performance.now() < deadline);
+          if (!sameTrack(local.track, target) || !local.ready)
             throw new Error("Трек недоступен или не загрузился. Ждём следующую песню.");
         }
         if (target && !local.ready) {
@@ -137,25 +148,29 @@ export class Synchronizer {
         }
         // Playback may change during loading without changing track/epoch. Apply its newest anchor.
         s = this.current!;
+        const editToApply = this.remoteEdit;
+        const authoritativeEdit = editToApply !== this.appliedRemoteEdit;
         this.driftMs = local.positionMs - positionAt(s.playback, this.relay.now());
         if (
           target &&
-          (changed || !this.adopted || Math.abs(this.driftMs) > this.options.thresholdMs) &&
-          (changed || !this.adopted || Date.now() - this.lastSeek > this.options.cooldownMs)
+          (changed || !this.adopted || authoritativeEdit || Math.abs(this.driftMs) > this.options.thresholdMs) &&
+          (changed || !this.adopted || authoritativeEdit || performance.now() - this.lastSeek > this.options.cooldownMs)
         ) {
           valid();
           await this.player.seek(positionAt(s.playback, this.relay.now()));
           valid();
-          this.lastSeek = Date.now();
+          this.lastSeek = this.remoteEdit === editToApply ? performance.now() : -Infinity;
         }
-        if (local.playing !== (target ? s.playback.playing : false)) {
+        s = this.current!;
+        if (local.playing !== (s.playback.track ? s.playback.playing : false)) {
           valid();
-          await this.player.playing(target ? s.playback.playing : false);
+          await this.player.playing(s.playback.track ? s.playback.playing : false);
           valid();
         }
+        if (this.remoteEdit === editToApply) this.appliedRemoteEdit = editToApply;
       } catch (error) {
         if (signal.aborted || generation !== this.generation) return;
-        this.retryAt = Date.now() + 5000;
+        this.retryAt = performance.now() + 5000;
         const message = error instanceof Error ? error.message : "Ошибка трека";
         this.options.status(message);
         if (message !== this.lastError) {
@@ -198,8 +213,8 @@ export class Synchronizer {
             valid();
             await this.player.skip(command.direction);
             valid();
-            const deadline = Date.now() + 3000;
-            while (Date.now() < deadline) {
+            const deadline = performance.now() + 3000;
+            while (performance.now() < deadline) {
               const next = await this.player.read();
               valid();
               if (next.ready && (next.track?.trackId !== before.track?.trackId ||
@@ -214,8 +229,10 @@ export class Synchronizer {
         this.accept(acknowledged.snapshot);
         this.lastPublished = null;
       }
+      const readStartedAt = this.relay.now();
       const local = await this.player.read();
       valid();
+      const sampledAt = (readStartedAt + this.relay.now()) / 2;
       if (local.track && !local.ready) return;
       const playback: Playback = {
         track: local.track,
@@ -224,10 +241,10 @@ export class Synchronizer {
         rate: 1,
       };
       const previous = this.lastPublished;
-      const now = this.relay.now();
+      const now = sampledAt;
       const changed =
         !previous ||
-        previous.track?.trackId !== playback.track?.trackId ||
+        !sameTrack(previous.track, playback.track) ||
         previous.playing !== playback.playing ||
         Math.abs(
           playback.positionMs - (previous.positionMs + (previous.playing ? now - previous.at : 0)),
@@ -247,6 +264,12 @@ export class Synchronizer {
         this.lastPublished = { ...playback, at: now };
       }
     }
-    this.options.status(host ? "Вы управляете музыкой" : "Синхронизировано");
+    if (!host) {
+      const measured = await this.player.read();
+      if (signal.aborted || generation !== this.generation) return;
+      this.driftMs = measured.positionMs - positionAt(this.current!.playback, this.relay.now());
+    }
+    this.options.status(host ? "Вы управляете музыкой" :
+      Math.abs(this.driftMs) <= this.options.thresholdMs ? "Синхронизировано" : "Выравниваем воспроизведение…");
   }
 }

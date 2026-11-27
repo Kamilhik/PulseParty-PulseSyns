@@ -4,5 +4,12 @@ node_modules
 dist
 .env
 .shots
+.backups
+.env.*
+!.env.example
+.wrangler
+.dev.vars*
+*.pem
+*.key
 companion/native/sdk
 companion/native/build

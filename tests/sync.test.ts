@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { Rooms } from "../server/rooms.js";
 import { Synchronizer } from "../src/sync.js";
 import { RelayClient, opId } from "../src/transport.js";
-import { fromSnapshot, type PlayerAdapter, type LocalPlayback } from "../src/player-adapter.js";
+import { fromSnapshot, sdkPlayer, type PlayerAdapter, type LocalPlayback } from "../src/player-adapter.js";
+import type { PartyApi } from "../src/party-api.js";
 import type { Snapshot, Track, Playback } from "../shared/protocol.js";
 const track: Track = {
   trackId: "123",
@@ -241,4 +242,49 @@ test("pause/seek received during async loading uses the newest room anchor", asy
   await pending;
   assert.equal(x.player.local.playing, false);
   assert.equal(x.player.local.positionMs, 55000);
+});
+
+test("a leader seek and pause bypass the cooldown from a recent automatic correction", async () => {
+  const x = setup();
+  await x.sync.step(x.abort.signal);
+  const latest = x.rooms.act(x.a.session!.token, {
+    type: "publish", epoch: 1, sequence: 2,
+    playback: { track, playing: false, positionMs: 60_000, rate: 1 },
+    sampledAt: Date.now(), opId: opId(),
+  }).snapshot;
+  x.sync.accept(latest);
+  await x.sync.step(x.abort.signal);
+  assert.equal(x.player.local.positionMs, 60_000);
+  assert.equal(x.player.local.playing, false);
+  assert.equal(x.player.calls.filter(call => call.startsWith("seek:")).length, 2);
+});
+
+test("another seek received while the previous native seek is pending is applied immediately next", async () => {
+  const x = setup();
+  await x.sync.step(x.abort.signal);
+  const publish = (sequence: number, positionMs: number) => x.rooms.act(x.a.session!.token, {
+    type: "publish", epoch: 1, sequence,
+    playback: { track, playing: false, positionMs, rate: 1 }, sampledAt: Date.now(), opId: opId(),
+  }).snapshot;
+  x.sync.accept(publish(2, 40_000));
+  const seek = x.player.seek.bind(x.player);
+  x.player.seek = async ms => {
+    x.sync.accept(publish(3, 70_000));
+    x.player.seek = seek;
+    await seek(ms);
+  };
+  await x.sync.step(x.abort.signal);
+  await x.sync.step(x.abort.signal);
+  assert.equal(x.player.local.positionMs, 70_000);
+});
+
+test("equivalent plain and album-qualified native IDs do not reload a playing song", async () => {
+  const x = setup();
+  x.player.local = { track: { ...track, trackId: "123:1" }, playing: true, positionMs: 12_000, rate: 1, ready: true };
+  await x.sync.step(x.abort.signal);
+  assert.equal(x.player.calls.some(call => call.startsWith("load:")), false);
+  const calls: unknown[][] = [];
+  const player = sdkPlayer({ client: { playTrackById: async (...args: unknown[]) => { calls.push(args); } } } as unknown as PartyApi);
+  await player.load({ ...track, trackId: "123:1" });
+  assert.deepEqual(calls, [["123", { albumId: "1" }]]);
 });

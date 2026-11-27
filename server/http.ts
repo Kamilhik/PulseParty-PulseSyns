@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
+import path from "node:path";
 import { actionSchema, secretSchema } from "../shared/protocol.js";
 import { Rooms, HttpError } from "./rooms.js";
 import {body,json,bearer,allowedOrigin} from '../shared/http-utils.js';
@@ -44,9 +45,7 @@ export function createRelay(rooms = new Rooms()) {
           url.pathname === "/invite.css")
       ) {
         const file = url.pathname === "/invite" ? "invite.html" : url.pathname.slice(1);
-        const content = await readFile(new URL("../web/" + file, import.meta.url)).catch(() =>
-          readFile(new URL("../../web/" + file, import.meta.url)),
-        );
+        const content = await readFile(path.join(process.env.PULSEPARTY_WEB_DIR || path.resolve("web"), file));
         res.writeHead(200, {
           "Content-Type": file.endsWith(".html")
             ? "text/html; charset=utf-8"

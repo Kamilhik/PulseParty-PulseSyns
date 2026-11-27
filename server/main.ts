@@ -14,7 +14,7 @@ const { server } = createRelay(
     roomTtlMs: number("ROOM_TTL_MS", 3600000),
   }),
 );
-server.listen(number("PORT", 8787), process.env.BIND_HOST || "127.0.0.1", () =>
+server.listen(number("PORT", 8787), process.env.BIND_HOST || process.env.IP || process.env.HOST || "127.0.0.1", () =>
   console.log("PulseParty relay ready"),
 );
 for (const signal of ["SIGINT", "SIGTERM"] as const)

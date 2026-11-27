@@ -1,4 +1,4 @@
-import type { AddonApi } from "@pulsesync/addon-sdk";
+import type { PartyApi } from "./party-api.js";
 import type { PulseSyncPlayerSnapshot } from "@pulsesync/yamusic-types";
 import { trackSchema, type Playback, type Track } from "../shared/protocol.js";
 
@@ -13,6 +13,7 @@ export interface PlayerAdapter {
 }
 export function fromSnapshot(snapshot: PulseSyncPlayerSnapshot): LocalPlayback {
   const t = snapshot.track;
+  const [trackId, encodedAlbum] = String(t?.id ?? "").split(":");
   const coverUri = t?.coverUri?.replace("%%", "200x200") ?? "";
   const cover = coverUri
     ? coverUri.startsWith("https://")
@@ -21,8 +22,8 @@ export function fromSnapshot(snapshot: PulseSyncPlayerSnapshot): LocalPlayback {
     : "";
   const parsed = t
     ? trackSchema.safeParse({
-        trackId: String(t.id),
-        albumId: t.albums?.[0]?.id ? String(t.albums[0].id) : undefined,
+        trackId,
+        albumId: t.albums?.[0]?.id ? String(t.albums[0].id) : encodedAlbum,
         title: t.title ?? "",
         artist: t.artists?.map((a) => a.name).join(", ") ?? "",
         durationMs: Number(t.duration ?? t.durationMs ?? 0),
@@ -42,11 +43,14 @@ export function fromSnapshot(snapshot: PulseSyncPlayerSnapshot): LocalPlayback {
     ready: ["playing", "paused"].includes(snapshot.status),
   };
 }
-export function sdkPlayer(api: AddonApi): PlayerAdapter {
+export function sdkPlayer(api: PartyApi): PlayerAdapter {
   return {
     read: async () => fromSnapshot(await api.player.getSnapshot()),
-    load: (t) =>
-      api.client.playTrackById(t.trackId, t.albumId ? { albumId: t.albumId } : undefined),
+    load: (t) => {
+      const [trackId, embeddedAlbum] = t.trackId.split(":");
+      const albumId = t.albumId ?? embeddedAlbum;
+      return api.client.playTrackById(trackId, albumId ? { albumId } : undefined);
+    },
     seek: (ms) => api.client.setProgress(ms / 1000),
     skip: (direction) => direction === "next" ? api.client.next() : api.client.previous(),
     subscribe: (wake) => {

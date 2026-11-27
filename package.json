@@ -21,6 +21,7 @@
     "build:host": "node scripts/build-host.mjs",
     "build:addon": "vite build",
     "build:services": "tsc -p tsconfig.services.json",
+    "build:relay": "node scripts/build-relay.mjs",
     "check": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "start:relay": "node --env-file-if-exists=.env dist/services/server/main.js",
@@ -28,7 +29,8 @@
     "dev:relay": "tsx --env-file-if-exists=.env server/main.ts",
     "preview": "vite --config vite.preview.config.ts --host 127.0.0.1",
     "test:ui": "tsx scripts/check-ui.ts",
-    "test:launcher": "tsx scripts/check-launcher.ts"
+    "test:launcher": "tsx scripts/check-launcher.ts",
+    "test:sync-latency": "tsx scripts/check-sync-latency.ts"
   },
   "dependencies": {
     "@number0/iroh": "1.2.0",

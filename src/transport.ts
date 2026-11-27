@@ -16,13 +16,20 @@ export class RelayClient {
   offsetMs = 0;
   rttMs = 0;
   private bestRtt = Infinity;
+  private readonly localOrigin: number;
+  private readonly monotonicOrigin: number;
   constructor(
     public relay: string,
     private fetcher: Fetcher,
     public signal: AbortSignal,
-  ) {}
+    private clock = { wall: () => Date.now(), monotonic: () => performance.now() },
+  ) {
+    this.localOrigin = clock.wall();
+    this.monotonicOrigin = clock.monotonic();
+  }
+  private localNow() { return this.localOrigin + this.clock.monotonic() - this.monotonicOrigin; }
   async call(path: string, data?: unknown): Promise<Envelope> {
-    const start = Date.now();
+    const start = this.localNow();
     const response = await this.fetcher(this.relay + "/v1/" + path, {
       method: data === undefined ? "GET" : "POST",
       headers: {
@@ -49,7 +56,7 @@ export class RelayClient {
       );
     if (result.snapshot && result.snapshot.version !== 1)
       throw new Error("Несовместимая версия relay");
-    const end = Date.now();
+    const end = this.localNow();
     // Long-poll duration is not network RTT. Only immediate responses calibrate the clock.
     if (result.snapshot && !path.startsWith("poll")) {
       this.rttMs = end - start;
@@ -66,7 +73,7 @@ export class RelayClient {
     return this.call("action", action);
   }
   now() {
-    return Date.now() + this.offsetMs;
+    return this.localNow() + this.offsetMs;
   }
 }
 export function opId() {

@@ -1,4 +1,4 @@
-import type { AddonApi } from "@pulsesync/addon-sdk";
+import type { PartyApi } from "./party-api.js";
 import {
   parseInvite,
   type Action,
@@ -89,11 +89,11 @@ export class PartyController {
     busy: false,
   };
   constructor(
-    private api: AddonApi,
+    private api: PartyApi,
     public relayUrl: string,
     private companionUrl: string,
-    private thresholdMs = 800,
-    private cooldownMs = 3000,
+    private thresholdMs = 250,
+    private cooldownMs = 1500,
   ) {
     this.integrated = !!relayUrl && relayUrl === companionUrl;
     this.relay = new RelayClient(
